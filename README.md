@@ -9,7 +9,9 @@ started with one command and writes its results to an output folder that later s
 ## Environment
 
 All experiments ran on Kaggle notebooks with two NVIDIA T4 GPUs (16 GB each), Python 3.12/3.13 and
-PyTorch 2.10.0 (`step01_corpus_analysis.py` was run locally and requires Python 3.12). Package versions are pinned:
+PyTorch 2.10.0 (`step01_corpus_analysis.py` was run locally and requires Python 3.12).
+`step16_claude_prompting.py` calls the Claude API and needs no GPU. `step06_classical_classifiers.py`,
+`step16_claude_prompting.py` and `step17_annotator_ablation.py` require Python 3.12. Package versions are pinned:
 
 | File | Used by |
 |---|---|
@@ -17,9 +19,11 @@ PyTorch 2.10.0 (`step01_corpus_analysis.py` was run locally and requires Python 
 | `requirements-gpu.txt` | QLoRA scripts (Unsloth), installed with `--no-deps` |
 | `requirements-legacy.txt` | BanglaT5 in step 08 (Transformers 4.x); the script creates this environment itself |
 | `requirements-comet.txt` | COMET in step 13 (numpy < 2); the script creates this environment itself |
+| `requirements-api.txt` | Claude API in step 16 (all dependencies pinned); install it in a separate virtual environment |
 
 Every script installs the pinned packages at start (skip with `--no-install`). Gated models (Llama-3.1, Gemma-4)
-need a Hugging Face token in the environment variable `HF_TOKEN`.
+need a Hugging Face token in the environment variable `HF_TOKEN`. Step 16 needs a Claude API key in
+`ANTHROPIC_API_KEY`.
 
 **Paths.** On Kaggle, inputs are found automatically under `/kaggle/input` and results are written to
 `/kaggle/working/outputs`. Elsewhere, pass `--artifacts-dir <outputs of step 02>` and `--output-dir <folder>`.
@@ -49,6 +53,8 @@ output folder) and the run continues from its last checkpoint or its last genera
 | `step13_comet.py` | COMET (wmt22-comet-da) for every translation run | 1×T4 | `step8b/` |
 | `step14_evaluate.py` | all metrics, dialect fidelity, error categories, significance tests | 1×T4 | `step8/` |
 | `step15_paper_figures.py` | aligned-distance, per-dialect and fertility figures of the paper | CPU | `figures/` |
+| `step16_claude_prompting.py` | zero-shot and retrieved-example prompting of Claude Sonnet 5.5 and Claude Opus 5.5 (Bangla-script identification, Tier-1 translation) through the Claude API | Claude API, no GPU | `step5/`, `step16/` (in `outputs_claude/`) |
+| `step17_annotator_ablation.py` | annotator ablation of the TF-IDF SVM: retrained without each annotator's training serials and without as many random serials | CPU, about 7 min | `step17/` |
 
 ## How to run
 
@@ -142,6 +148,44 @@ python step15_paper_figures.py --distance results/analysis/tables/F8_pairwise_al
 `step14_evaluate.py` writes `mt_metrics.csv`, `mt_directions.csv`, `id_metrics.csv`, `seeds_summary.csv`,
 `fidelity.csv`, `errors.csv` and `significance.csv`. Use `--systems <regex>` to score a subset of runs.
 
+### 8. Closed LLMs (Claude API)
+
+Use a separate Python 3.12 virtual environment and a Claude API key:
+
+```bash
+python3.12 -m venv venv-api
+venv-api/bin/pip install -r requirements-api.txt
+export ANTHROPIC_API_KEY=<your key>
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --dry-run
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --model claude-sonnet-5-5 --pilot 20
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --model claude-sonnet-5-5 --submit
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --model claude-sonnet-5-5 --status
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --model claude-sonnet-5-5 --collect
+venv-api/bin/python step16_claude_prompting.py --artifacts-dir outputs --model claude-sonnet-5-5 --retry-missing
+```
+
+Repeat with `--model claude-opus-5-5`. `--pilot` sends a few requests per condition directly and prints the projected
+cost; `--submit` sends one Message Batches request per condition (results within 24 hours); `--retry-missing` is
+needed only if `--collect` lists failed items. Commands that send requests ask for confirmation (`--yes` skips it).
+Results are written to `outputs_claude/` in the format of step 09. To score them, attach `outputs_claude/` as a
+Kaggle dataset together with the inputs that step 14 uses, then run:
+
+```bash
+python step13_comet.py --systems '^prompt-claude'
+python step14_evaluate.py --bootstrap 10000 --systems '^prompt-claude'
+```
+
+### 9. Annotator ablation
+
+```bash
+python step17_annotator_ablation.py --artifacts-dir outputs
+```
+
+The script imports `step06_classical_classifiers.py` and first retrains the SVM on the full training split; it stops
+if the test macro-F1 differs from step 06 (86.820 Bangla script, 90.702 romanized). `summary.csv` gives, per
+dialect and script, the recall with the annotator seen (C) and unseen (U), the drop, the drop for Standard Bangla on
+the same serials, and their difference with a 95% bootstrap interval.
+
 ## Offline tests
 
 ```bash
@@ -149,4 +193,6 @@ python step02_prepare_data.py --release-dir BUC_release --output-dir /tmp/out --
 python step05_qlora_llms.py --dry-run --artifacts-dir outputs --no-install
 python step09_prompting.py --dry-run --artifacts-dir outputs --no-install
 python step14_evaluate.py --self-test --artifacts-dir outputs --no-install
+python step16_claude_prompting.py --artifacts-dir outputs --dry-run --no-install
+python step17_annotator_ablation.py --artifacts-dir outputs --no-install --quick
 ```
